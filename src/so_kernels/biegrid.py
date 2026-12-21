@@ -134,7 +134,7 @@ class BIEGridOperator:
         self._alpha = self.dtype.type(alpha)
 
     def _base_matmat(self, values: NDArray) -> NDArray:
-        values = np.asarray(values, dtype=self.dtype)
+        values = np.asarray(values)
         is_vector = values.ndim == 1
         matrix = values.reshape(self.dimension, 1) if is_vector else values
         n = self.cells_per_axis
@@ -144,13 +144,14 @@ class BIEGridOperator:
         )
         result = np.fft.ifft2(transformed, axes=(0, 1))[: n + 1, : n + 1]
         result = result.reshape(self.dimension, matrix.shape[1])
-        if not np.issubdtype(self.dtype, np.complexfloating):
+        if not np.iscomplexobj(matrix):
             result = result.real
         result = result + self._diagonal * matrix
         return result.reshape(-1) if is_vector else result
 
     def matmat(self, values):
-        values = np.asarray(values, dtype=self.dtype)
+        values = np.asarray(values)
+        values = values.astype(np.result_type(self.dtype, values.dtype), copy=False)
         is_vector = values.ndim == 1
         matrix = values.reshape(self.dimension, 1) if is_vector else values
         result = self._base_matmat(matrix)
@@ -166,7 +167,8 @@ class BIEGridOperator:
         return self.matmat(values)
 
     def transpose_matmat(self, values):
-        values = np.asarray(values, dtype=self.dtype)
+        values = np.asarray(values)
+        values = values.astype(np.result_type(self.dtype, values.dtype), copy=False)
         is_vector = values.ndim == 1
         matrix = values.reshape(self.dimension, 1) if is_vector else values
         result = self._base_matmat(matrix)

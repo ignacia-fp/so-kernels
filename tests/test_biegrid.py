@@ -45,3 +45,13 @@ def test_complex_symmetric_is_transpose_symmetric_but_not_hermitian():
     matrix = BIEGridOperator(cells_per_axis=6, variant="complex_symmetric").dense()
     np.testing.assert_allclose(matrix, matrix.T, rtol=2e-13, atol=2e-13)
     assert np.linalg.norm(matrix - matrix.conj().T) / np.linalg.norm(matrix) > 1e-6
+
+
+@pytest.mark.parametrize("variant", ["real_symmetric", "real_nonsymmetric"])
+def test_real_biegrid_preserves_complex_probes(variant):
+    op = BIEGridOperator(cells_per_axis=6, variant=variant)
+    matrix = op.dense()
+    rng = np.random.default_rng(42)
+    probes = rng.normal(size=(op.dimension, 3)) + 1j*rng.normal(size=(op.dimension, 3))
+    np.testing.assert_allclose(op.matmat(probes), matrix @ probes, atol=1e-13)
+    np.testing.assert_allclose(op.transpose_matmat(probes), matrix.T @ probes, atol=1e-13)

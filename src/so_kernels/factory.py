@@ -5,8 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from .bempp_cl import bempp_cl_helmholtz_combined, bempp_cl_laplace_single_layer
+import numpy as np
+
+from .bempp_cl import (
+    bempp_cl_helmholtz_combined,
+    bempp_cl_helmholtz_combined_optimized,
+    bempp_cl_laplace_single_layer,
+)
 from .biegrid import BIEGridOperator
+from .helmholtz import HelmholtzParticleFmm
 from .laplace import LaplaceParticleFmm
 from .native import BemppRsLaplaceSingleLayer
 
@@ -33,6 +40,29 @@ def _biegrid(variant: str) -> Callable[..., BIEGridOperator]:
     return construct
 
 
+def _particle_fmm(operator_type: Callable[..., Any]) -> Callable[..., Any]:
+    """Build a particle FMM from arrays or a suite-friendly ``points_path``."""
+
+    def construct(**parameters: Any) -> Any:
+        values = dict(parameters)
+        points_path = values.pop("points_path", None)
+        if points_path is not None:
+            points = np.load(points_path, mmap_mode="r")
+            sources = values.pop("sources", points)
+            targets = values.pop("targets", points)
+        else:
+            try:
+                sources = values.pop("sources")
+                targets = values.pop("targets")
+            except KeyError as exc:
+                raise TypeError(
+                    "particle FMM requires sources/targets or points_path"
+                ) from exc
+        return operator_type(sources, targets, **values)
+
+    return construct
+
+
 _OPERATORS: dict[str, Callable[..., Any]] = {
     "biegrid_real_symmetric": _biegrid("real_symmetric"),
     "biegrid_real_nonsymmetric": _biegrid("real_nonsymmetric"),
@@ -41,7 +71,11 @@ _OPERATORS: dict[str, Callable[..., Any]] = {
     "bempp_rs_laplace_single_layer": BemppRsLaplaceSingleLayer,
     "bempp_cl_laplace_single_layer": bempp_cl_laplace_single_layer,
     "bempp_cl_helmholtz_combined": bempp_cl_helmholtz_combined,
-    "laplace_particle_fmm": LaplaceParticleFmm,
+    "bempp_cl_helmholtz_combined_optimized": bempp_cl_helmholtz_combined_optimized,
+    "laplace_particle_fmm": _particle_fmm(LaplaceParticleFmm),
+    "helmholtz_particle_fmm": _particle_fmm(HelmholtzParticleFmm),
+    "regularized_laplace_kifmm": _particle_fmm(LaplaceParticleFmm),
+    "regularized_helmholtz_kifmm": _particle_fmm(HelmholtzParticleFmm),
 }
 
 

@@ -168,6 +168,8 @@ def _configure_bempp(
     fmm_depth: int,
     fmm_debug: bool,
     fmm_dense_evaluation: bool,
+    native_precision: str = "double",
+    fmm_batch_size: int = 6,
     regular_quadrature: int,
     singular_quadrature: int,
 ) -> Any:
@@ -175,6 +177,10 @@ def _configure_bempp(
 
     if precision not in {"single", "double"}:
         raise ValueError("precision must be 'single' or 'double'")
+    if native_precision not in {"single", "double"}:
+        raise ValueError("native_precision must be 'single' or 'double'")
+    if not 1 <= fmm_batch_size <= 6:
+        raise ValueError("fmm_batch_size must be between 1 and 6")
     if expansion_order < 1 or ncrit < 1 or fmm_depth < 0:
         raise ValueError("expansion_order and ncrit must be positive; fmm_depth must be nonnegative")
     if near_field_representation not in {"evaluate", "sparse"}:
@@ -185,6 +191,9 @@ def _configure_bempp(
     api.GLOBAL_PARAMETERS.fmm.ncrit = int(ncrit)
     api.GLOBAL_PARAMETERS.fmm.near_field_representation = near_field_representation
     api.GLOBAL_PARAMETERS.fmm.backend = str(fmm_backend)
+    api.GLOBAL_PARAMETERS.fmm.kifmm_precision = native_precision
+    import os
+    os.environ["BEMPP_KIFMM_BATCH"] = str(fmm_batch_size)
     api.GLOBAL_PARAMETERS.fmm.depth = int(fmm_depth)
     api.GLOBAL_PARAMETERS.fmm.debug = bool(fmm_debug)
     api.GLOBAL_PARAMETERS.fmm.dense_evaluation = bool(fmm_dense_evaluation)
@@ -268,6 +277,8 @@ def bempp_cl_laplace_single_layer(
     fmm_depth: int = 4,
     fmm_debug: bool = False,
     fmm_dense_evaluation: bool = False,
+    native_precision: str = "double",
+    fmm_batch_size: int = 6,
     regular_quadrature: int = 4,
     singular_quadrature: int = 4,
 ) -> BemppClDiscreteOperator:
@@ -282,6 +293,8 @@ def bempp_cl_laplace_single_layer(
         fmm_depth=fmm_depth,
         fmm_debug=fmm_debug,
         fmm_dense_evaluation=fmm_dense_evaluation,
+        native_precision=native_precision,
+        fmm_batch_size=fmm_batch_size,
         regular_quadrature=regular_quadrature,
         singular_quadrature=singular_quadrature,
     )
@@ -314,6 +327,8 @@ def bempp_cl_helmholtz_combined(
     fmm_depth: int = 4,
     fmm_debug: bool = False,
     fmm_dense_evaluation: bool = False,
+    native_precision: str = "double",
+    fmm_batch_size: int = 6,
     regular_quadrature: int = 4,
     singular_quadrature: int = 4,
 ) -> BemppClDiscreteOperator:
@@ -332,6 +347,8 @@ def bempp_cl_helmholtz_combined(
         fmm_depth=fmm_depth,
         fmm_debug=fmm_debug,
         fmm_dense_evaluation=fmm_dense_evaluation,
+        native_precision=native_precision,
+        fmm_batch_size=fmm_batch_size,
         regular_quadrature=regular_quadrature,
         singular_quadrature=singular_quadrature,
     )
@@ -361,3 +378,62 @@ def bempp_cl_helmholtz_combined(
             api, space, kappa, dtype
         ),
     )
+
+
+def bempp_cl_helmholtz_combined_optimized(
+    grid: Any,
+    kappa: float,
+    *,
+    assembler: str = "fmm",
+    precision: str = "double",
+    expansion_order: int = 8,
+    ncrit: int = 4,
+    near_field_representation: str = "evaluate",
+    fmm_backend: str = "kifmm",
+    fmm_depth: int = 0,
+    fmm_debug: bool = False,
+    fmm_dense_evaluation: bool = False,
+    native_precision: str = "double",
+    fmm_batch_size: int = 6,
+    regular_quadrature: int = 2,
+    singular_quadrature: int = 4,
+) -> BemppClDiscreteOperator:
+    """Build the fused DP0 combined Helmholtz action used by the F-16 RSRS case.
+
+    The generic Bempp weak form creates separate single and double layer FMM
+    evaluations. This path combines their smooth action and assembles their
+    touching-panel correction once. It is limited to double precision KiFMM.
+    """
+
+    if assembler != "fmm" or precision != "double" or native_precision != "double":
+        raise ValueError("the optimized combined operator requires double-precision FMM")
+    if fmm_backend != "kifmm":
+        raise ValueError("the optimized combined operator requires the KiFMM backend")
+    api = _configure_bempp(
+        precision=precision,
+        expansion_order=expansion_order,
+        ncrit=ncrit,
+        near_field_representation=near_field_representation,
+        fmm_backend=fmm_backend,
+        fmm_depth=fmm_depth,
+        fmm_debug=fmm_debug,
+        fmm_dense_evaluation=fmm_dense_evaluation,
+        native_precision=native_precision,
+        # This evaluator currently performs the combined kernel action one
+        # vector at a time. Do not reserve six native batch workspaces here;
+        # RSRS still groups six sample rows for persistent caching.
+        fmm_batch_size=1,
+        regular_quadrature=regular_quadrature,
+        singular_quadrature=singular_quadrature,
+    )
+    from .optimized_dirichlet import CombinedDirichlet
+    from .optimized_dp0_near import combined_near
+
+    # The tuned F-16 tree is sparse. Leaving empty octants allocated makes
+    # this custom evaluator's workspace much larger without affecting results.
+    api.GLOBAL_PARAMETERS.fmm.kifmm_prune_empty = True
+    grid = _load_grid(api, grid)
+    space = api.function_space(grid, "DP", 0, scatter=False)
+    near = combined_near(grid, float(kappa), singular_quadrature)
+    operator = CombinedDirichlet(grid, float(kappa), api.GLOBAL_PARAMETERS, near=near)
+    return operator.as_rsrs(space)

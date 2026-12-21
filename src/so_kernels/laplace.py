@@ -1,4 +1,4 @@
-"""NumPy-friendly reusable KiFMM-rs Laplace particle operator."""
+"""Regularized Laplace particle operator using Bempp-cl's optimized KiFMM."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from .backends import load_kifmm
+from .backends import load_optimized_kifmm
 
 
 def _backend() -> Any:
-    return load_kifmm()
+    return load_optimized_kifmm()
 
 
 def _points(value: ArrayLike, name: str, dtype: np.dtype) -> NDArray:
@@ -28,6 +28,8 @@ class _Config:
     n_crit: int | None
     depth: int | None
     block_size: int
+    batch_size: int
+    native_precision: str
     diagonal_shift: float
     prune_empty: bool
 
@@ -48,6 +50,8 @@ class LaplaceParticleFmm:
         n_crit: int | None = 150,
         depth: int | None = None,
         block_size: int = 32,
+        batch_size: int = 6,
+        native_precision: str = "double",
         diagonal_shift: float = 0.0,
         prune_empty: bool = True,
         dtype: Any = np.float64,
@@ -59,6 +63,10 @@ class LaplaceParticleFmm:
             raise ValueError("expansion_order must be at least 2")
         if (n_crit is None) == (depth is None):
             raise ValueError("set exactly one of n_crit and depth")
+        if not 1 <= batch_size <= 6:
+            raise ValueError("batch_size must be between 1 and 6")
+        if native_precision not in {"single", "double"}:
+            raise ValueError("native_precision must be 'single' or 'double'")
 
         self._sources = _points(sources, "sources", self.dtype)
         self._targets = _points(targets, "targets", self.dtype)
@@ -75,6 +83,8 @@ class LaplaceParticleFmm:
             n_crit,
             depth,
             block_size,
+            batch_size,
+            native_precision,
             float(diagonal_shift),
             bool(prune_empty),
         )
@@ -86,28 +96,38 @@ class LaplaceParticleFmm:
 
     def _construct(self, charges: NDArray) -> None:
         backend = _backend()
-        kernel = backend.LaplaceKernel(self.dtype, backend.EvalType.Value)
-        tree = backend.SingleNodeTree(
-            self._sources,
-            self._targets,
-            charges,
-            n_crit=self._config.n_crit,
-            depth=self._config.depth,
-            prune_empty=self._config.prune_empty,
+        source_points = self._sources.reshape(3, -1).T.copy()
+        same_points = self._sources.shape == self._targets.shape and np.array_equal(
+            self._sources, self._targets
         )
-        translation = backend.FftFieldTranslation(kernel, block_size=self._config.block_size)
-        expansion_order = np.asarray([self._config.expansion_order], dtype=np.uintp)
-        self._fmm = backend.KiFmm(expansion_order, tree, translation)
+        target_points = (
+            source_points if same_points else self._targets.reshape(3, -1).T.copy()
+        )
+        self._fmm = backend.KifmmInterface(
+            source_points,
+            target_points,
+            mode="laplace",
+            depth=0 if self._config.depth is None else self._config.depth,
+            expansion_order=self._config.expansion_order,
+            ncrit=0 if self._config.n_crit is None else self._config.n_crit,
+            precision="single" if self.dtype == np.dtype(np.float32) else "double",
+            singular_correction=None,
+            prune_empty=self._config.prune_empty,
+            native_precision=self._config.native_precision,
+        )
+        # The optimized C API has a six-vector batched entry point.  Keep the
+        # public batch width explicit for reproducible RSRS sampling.
+        self._fmm.batch_size = self._config.batch_size
 
     def _apply_one(self, vector: NDArray) -> NDArray:
         charges = np.ascontiguousarray(vector, dtype=self.dtype)
         if self._fmm is None:
             self._construct(charges)
-        else:
-            self._fmm.clear()
-            self._fmm.attach_charges_unordered(charges)
-        self._fmm.evaluate()
-        result = np.array(self._fmm.all_potentials_u[0, :, 0], copy=True)
+        result = np.array(
+            self._fmm.evaluate_values(charges, apply_singular_correction=False),
+            dtype=self.dtype,
+            copy=True,
+        )
         if self._config.diagonal_shift:
             if self.shape[0] != self.shape[1] or not np.array_equal(
                 self._sources, self._targets
@@ -130,9 +150,19 @@ class LaplaceParticleFmm:
             raise ValueError(
                 f"vectors must have shape ({self.shape[1]}, n_vectors), got {values.shape}"
             )
-        result = np.empty((self.shape[0], values.shape[1]), dtype=self.dtype)
-        for column in range(values.shape[1]):
-            result[:, column] = self._apply_one(values[:, column])
+        if self._fmm is None:
+            self._construct(values[:, 0])
+        charges = np.ascontiguousarray(values.T, dtype=self.dtype)
+        result = np.asarray(
+            self._fmm.evaluate_batch(charges, apply_singular_correction=False),
+            dtype=self.dtype,
+        ).T.copy()
+        if self._config.diagonal_shift:
+            if not self.symmetric:
+                raise ValueError(
+                    "diagonal_shift requires identical source and target points"
+                )
+            result += self._config.diagonal_shift * values
         return result
 
     def __matmul__(self, value: ArrayLike) -> NDArray:
@@ -160,3 +190,8 @@ def laplace_particle_fmm(
     **kwargs: Any,
 ) -> LaplaceParticleFmm:
     return LaplaceParticleFmm(sources, targets, **kwargs)
+
+
+# The diagonal shift turns the collocated particle matrix into a regularized
+# system while leaving the off-diagonal Laplace kernel unchanged.
+RegularizedLaplaceParticleFmm = LaplaceParticleFmm

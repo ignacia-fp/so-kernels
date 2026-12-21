@@ -5,10 +5,10 @@ RSRS workflow. It composes two independent native backends:
 
 - [Bempp-rs](https://github.com/ignacia-fp/bempp-rs-for-rsrs) for boundary
   spaces, quadrature maps, singular terms, and near-field corrections;
-- [KiFMM-rs](https://github.com/ignacia-fp/kifmm-for-rsrs) for reusable
+- [KiFMM-rs](https://github.com/ignacia-fp/kifmm) for reusable
   particle FMM evaluations.
-- [Bempp-cl-rsrs](https://github.com/ignacia-fp/bempp-cl-rsrs) for the
-  established Python/ExaFMM operators used by `rsrs-exps`.
+- [Optimized Bempp-cl](https://github.com/ignacia-fp/bempp-cl) for the
+  Python boundary operators with KiFMM or ExaFMM used by `rsrs-exps`.
 
 The backends remain separate repositories. This package owns their stable
 Python API, matrix-free operator composition, sample generation, validation,
@@ -21,13 +21,16 @@ The expected sibling layout is:
 ```text
 WIP/
   bempp-rs/
-  kifmm-for-rsrs/
+  kifmm/
+  bempp-cl/
   so-kernels/
   rsrs/
   rsrs-exps/
 ```
 
-Using a Python 3.10 environment, run:
+Clone KiFMM at `3c0328a354e452af3890fb1ddf4d0751b1c536ff` and Bempp-cl at
+`9ac86a1bad593a41e7c810cac6e3d25041f6ef92`. These are the tested optimized
+revisions. Using a Python environment supported by the selected backends, run:
 
 ```bash
 bash scripts/install-backends.sh \
@@ -35,24 +38,21 @@ bash scripts/install-backends.sh \
     --editable
 ```
 
-This builds the existing low-level wrappers, the persistent high-level
-Bempp-rs operator extension, and this façade in the same target environment.
-The script verifies that `bempp`, `bempp_rs_operators`, `kifmm_py`,
-`bempp_cl`, and `so_kernels` can all be imported by the selected
-interpreter. By default it installs the exact Bempp-cl submodule checkout in
-`rsrs-exps/external/bempp-cl`; use `--bempp-cl PATH` to select another clone.
+This builds the low-level Bempp-rs wrappers, the optimized native KiFMM shared
+library with SLEEF and OpenBLAS, the optimized Bempp-cl checkout, and this
+façade. Set the printed `BEMPP_KIFMM_LIBRARY` environment variable before
+starting a sampling process. The installer accepts `--bempp-cl PATH` to
+select a different checkout. The native build uses pinned dependencies and
+host SIMD instructions. Set `KIFMM_FEATURES` to override Cargo features or
+`KIFMM_RUSTFLAGS` to override native CPU compilation flags.
 
-The façade does not duplicate either native binding. It imports them freely:
-
-```python
-from so_kernels import load_backends
-
-native = load_backends()
-native.bempp
-native.kifmm
-native.operators
-native.bempp_cl
-```
+The optimized particle and boundary operators use Bempp-cl's C API adapter
+and do not require the legacy `kifmm_py` wrapper. For users of the legacy
+Python 3.10 wrapper, `pip install .[legacy-kifmm]` installs that compatibility
+package separately; `--legacy-kifmm` is also available in the install script.
+The existing `load_backends()` helper expects the legacy wrapper to be
+installed. All native optimized operators use double precision by default
+and support batched applications of up to six vectors.
 
 The complete Bempp-rs Laplace single-layer operator can be constructed and
 used without moving its grids, spaces, near corrections or FMM state into
@@ -83,12 +83,12 @@ from so_kernels import (
 )
 
 laplace = bempp_cl_laplace_single_layer(
-    "grid.msh", assembler="exafmm", expansion_order=8
+    "grid.msh", assembler="kifmm", expansion_order=8
 )
 combined = bempp_cl_helmholtz_combined(
     "grid.msh",
     kappa=2.0,
-    assembler="exafmm",
+    assembler="kifmm",
     precision="double",
     expansion_order=8,
     ncrit=400,

@@ -41,6 +41,18 @@ def load_kifmm() -> ModuleType:
         ) from exc
 
 
+def load_optimized_kifmm() -> ModuleType:
+    """Load the KiFMM C API adapter used by the optimized Bempp-cl backend."""
+
+    try:
+        return import_module("bempp_cl.api.fmm.kifmm")
+    except ImportError as exc:  # pragma: no cover - installation dependent
+        raise ImportError(
+            "The optimized Bempp-cl KiFMM adapter is unavailable. Install the "
+            "Bempp-cl fork and set BEMPP_KIFMM_LIBRARY to its KiFMM build."
+        ) from exc
+
+
 def load_operators() -> ModuleType:
     """Load the high-level Bempp-rs operator extension."""
 

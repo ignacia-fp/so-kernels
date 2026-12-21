@@ -17,8 +17,10 @@ dependencies = [
 backends = [
     "bempp-rs @ git+https://github.com/ignacia-fp/bempp-rs-for-rsrs.git@python-operator-interface",
     "bempp-rs-operators @ git+https://github.com/ignacia-fp/bempp-rs-for-rsrs.git@python-operator-interface#subdirectory=python-operators",
-    "bempp-cl @ git+https://github.com/ignacia-fp/bempp-cl-rsrs.git@2eec19f9bd009e49ce81e6cc048bb9928d06014a",
-    "kifmm_py @ git+https://github.com/ignacia-fp/kifmm-for-rsrs.git@upstream-v3-python-packaging#subdirectory=kifmm",
+    "bempp-cl @ git+https://github.com/ignacia-fp/bempp-cl.git@9ac86a1bad593a41e7c810cac6e3d25041f6ef92",
+]
+legacy-kifmm = [
+    "kifmm_py @ git+https://github.com/ignacia-fp/kifmm.git@upstream-v3-python-packaging#subdirectory=kifmm",
 ]
 dev = ["pytest>=8,<9"]
 
