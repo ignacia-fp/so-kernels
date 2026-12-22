@@ -1,7 +1,7 @@
 # Experimental native backend selection
 
 The optional Tetraleaf backend uses the published optimised Bempp-cl revision
-`e3a58efb5e658de80a68fc63a8f7b124dbca900a`. KiFMM remains the default for point
+`ded9f719946f88a975f7ddb37919641acf3b0434`. KiFMM remains the default for point
 operators and the optimised CFIE. No automatic switch or fallback to another
 backend occurs. Keep KiFMM available for high-accuracy Laplace.
 

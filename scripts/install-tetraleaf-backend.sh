@@ -7,7 +7,7 @@ if (($# != 2)); then
 fi
 prefix=$(realpath -m "$1")
 python_executable=$(realpath "$2")
-revision=e3a58efb5e658de80a68fc63a8f7b124dbca900a
+revision=ded9f719946f88a975f7ddb37919641acf3b0434
 mkdir -p "$prefix"
 if [[ ! -d "$prefix/source/.git" ]]; then
     git clone https://github.com/ignacia-fp/bempp-cl.git "$prefix/source"

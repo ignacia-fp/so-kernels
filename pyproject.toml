@@ -17,13 +17,13 @@ dependencies = [
 backends = [
     "bempp-rs @ git+https://github.com/ignacia-fp/bempp-rs-for-rsrs.git@python-operator-interface",
     "bempp-rs-operators @ git+https://github.com/ignacia-fp/bempp-rs-for-rsrs.git@python-operator-interface#subdirectory=python-operators",
-    "bempp-cl @ git+https://github.com/ignacia-fp/bempp-cl.git@e3a58efb5e658de80a68fc63a8f7b124dbca900a",
+    "bempp-cl @ git+https://github.com/ignacia-fp/bempp-cl.git@ded9f719946f88a975f7ddb37919641acf3b0434",
 ]
 legacy-kifmm = [
     "kifmm_py @ git+https://github.com/ignacia-fp/kifmm.git@upstream-v3-python-packaging#subdirectory=kifmm",
 ]
 tetraleaf = [
-    "bempp-cl @ git+https://github.com/ignacia-fp/bempp-cl.git@e3a58efb5e658de80a68fc63a8f7b124dbca900a",
+    "bempp-cl @ git+https://github.com/ignacia-fp/bempp-cl.git@ded9f719946f88a975f7ddb37919641acf3b0434",
     "mpi4py>=3.1,<5",
 ]
 dev = ["pytest>=8,<9"]
