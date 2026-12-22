@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
+from importlib import import_module
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 import numpy as np
@@ -75,7 +78,25 @@ def _particle_fmm(operator_type: Callable[..., Any]) -> Callable[..., Any]:
     return construct
 
 
+def _python_operator(module: str, source_sha256: str, *, factory: str = 'create_operator',
+                     parameters: Mapping[str, Any] | None = None) -> Any:
+    """Load a trusted experiment adapter with an immutable source identity.
+
+    This lets spawned sampling workers reconstruct composed scientific
+    operators without adding their implementation to the sampling suite.
+    """
+    if not factory.isidentifier() or factory.startswith('_'):
+        raise ValueError('factory must name a public module-level function')
+    adapter = import_module(module)
+    source = Path(adapter.__file__)
+    if hashlib.sha256(source.read_bytes()).hexdigest() != source_sha256:
+        raise ValueError('Python operator adapter source checksum mismatch')
+    constructor = getattr(adapter, factory)
+    return constructor(**dict(parameters or {}))
+
+
 _OPERATORS: dict[str, Callable[..., Any]] = {
+    'python_operator': _python_operator,
     "biegrid_real_symmetric": _biegrid("real_symmetric"),
     "biegrid_real_nonsymmetric": _biegrid("real_nonsymmetric"),
     "biegrid_complex_symmetric": _biegrid("complex_symmetric"),
