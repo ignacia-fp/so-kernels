@@ -30,6 +30,8 @@ def test_bempp_cl_adapter_preserves_block_order_and_transpose():
     np.testing.assert_allclose(operator @ vectors, matrix @ vectors)
     np.testing.assert_allclose(operator.transpose_operator @ vectors, matrix.T @ vectors)
     assert not np.allclose(matrix.T @ vectors, matrix.conj().T @ vectors)
+    np.testing.assert_allclose(operator.aslinearoperator().H @ vectors, matrix.conj().T @ vectors)
+    np.testing.assert_allclose(operator.aslinearoperator().rmatvec(vectors[:,0]), matrix.conj().T @ vectors[:,0])
 
 
 def test_bempp_adapter_exposes_operator_supplied_right_hand_sides():

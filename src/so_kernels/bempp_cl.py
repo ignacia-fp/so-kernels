@@ -74,6 +74,9 @@ class BemppClDiscreteOperator:
         return _BemppClTranspose(self)
 
     def matvec(self, vector: ArrayLike) -> NDArray:
+        if self.dtype.kind != 'c' and np.iscomplexobj(vector):
+            values = np.asarray(vector)
+            return self.matvec(values.real) + 1j*self.matvec(values.imag)
         values = np.asarray(vector, dtype=self.dtype)
         if values.shape != (self.dimension,):
             raise ValueError(
@@ -82,6 +85,9 @@ class BemppClDiscreteOperator:
         return _apply_block(self._operator, values, self.dimension)
 
     def matmat(self, vectors: ArrayLike) -> NDArray:
+        if self.dtype.kind != 'c' and np.iscomplexobj(vectors):
+            values = np.asarray(vectors)
+            return self.matmat(values.real) + 1j*self.matmat(values.imag)
         values = np.asarray(vectors, dtype=self.dtype)
         if values.ndim != 2 or values.shape[0] != self.dimension:
             raise ValueError(
@@ -90,6 +96,9 @@ class BemppClDiscreteOperator:
         return _apply_block(self._operator, values, self.dimension)
 
     def transpose_matvec(self, vector: ArrayLike) -> NDArray:
+        if self.dtype.kind != 'c' and np.iscomplexobj(vector):
+            values = np.asarray(vector)
+            return self.transpose_matvec(values.real) + 1j*self.transpose_matvec(values.imag)
         values = np.asarray(vector, dtype=self.dtype)
         if values.shape != (self.dimension,):
             raise ValueError(
@@ -98,6 +107,9 @@ class BemppClDiscreteOperator:
         return _apply_block(self._transpose_operator, values, self.dimension)
 
     def transpose_matmat(self, vectors: ArrayLike) -> NDArray:
+        if self.dtype.kind != 'c' and np.iscomplexobj(vectors):
+            values = np.asarray(vectors)
+            return self.transpose_matmat(values.real) + 1j*self.transpose_matmat(values.imag)
         values = np.asarray(vectors, dtype=self.dtype)
         if values.ndim != 2 or values.shape[0] != self.dimension:
             raise ValueError(
@@ -122,6 +134,8 @@ class BemppClDiscreteOperator:
             self.shape,
             matvec=self.matvec,
             matmat=self.matmat,
+            rmatvec=lambda values: np.conjugate(self.transpose_matvec(np.conjugate(np.asarray(values).reshape(-1)))),
+            rmatmat=lambda values: np.conjugate(self.transpose_matmat(np.conjugate(values))),
             dtype=self.dtype,
         )
 
@@ -172,6 +186,10 @@ def _configure_bempp(
     fmm_batch_size: int = 6,
     regular_quadrature: int,
     singular_quadrature: int,
+    tetraleaf_tolerance: float | None = None,
+    tetraleaf_laplace_degree: int | None = None,
+    tetraleaf_leaf_size: int = 0,
+    tetraleaf_threads: int | None = None,
 ) -> Any:
     from .backends import load_bempp_cl
 
@@ -183,9 +201,27 @@ def _configure_bempp(
         raise ValueError("fmm_batch_size must be between 1 and 6")
     if expansion_order < 1 or ncrit < 1 or fmm_depth < 0:
         raise ValueError("expansion_order and ncrit must be positive; fmm_depth must be nonnegative")
-    if near_field_representation not in {"evaluate", "sparse"}:
-        raise ValueError("near_field_representation must be 'evaluate' or 'sparse'")
+    if near_field_representation not in {"evaluate", "sparse", "cached"}:
+        raise ValueError("near_field_representation must be 'evaluate', 'sparse' or 'cached'")
+    if near_field_representation == "cached":
+        from importlib import import_module
+        if not hasattr(import_module("bempp_cl.api.fmm.helpers"), "get_cached_local_interaction_evaluator"):
+            raise ValueError("cached near-field evaluation requires the newer optimized Bempp-cl backend")
+    from .point_backend import backend_options
+    if fmm_backend not in {'auto', 'exafmm', 'kifmm', 'tetraleaf'}:
+        raise ValueError('unknown fmm_backend')
+    options = backend_options('tetraleaf' if fmm_backend == 'tetraleaf' else 'kifmm',
+        tetraleaf_tolerance, tetraleaf_laplace_degree, tetraleaf_leaf_size, tetraleaf_threads)
+    if fmm_backend == 'tetraleaf':
+        from .point_backend import interface_class
+        interface_class('tetraleaf')  # Fail explicitly if the installed Bempp lacks this backend.
     api = load_bempp_cl().api
+    api.GLOBAL_PARAMETERS.fmm.tetraleaf_tolerance = options['tolerance']
+    api.GLOBAL_PARAMETERS.fmm.tetraleaf_laplace_degree = options['laplace_degree']
+    api.GLOBAL_PARAMETERS.fmm.tetraleaf_leaf_size = options['leaf_size']
+    api.GLOBAL_PARAMETERS.fmm.tetraleaf_threads = options['threads']
+    api.GLOBAL_PARAMETERS.fmm.tetraleaf_precision = native_precision
+    api.GLOBAL_PARAMETERS.fmm.tetraleaf_batch_size = fmm_batch_size
     api.DEFAULT_PRECISION = precision
     api.GLOBAL_PARAMETERS.fmm.expansion_order = int(expansion_order)
     api.GLOBAL_PARAMETERS.fmm.ncrit = int(ncrit)
@@ -281,6 +317,10 @@ def bempp_cl_laplace_single_layer(
     fmm_batch_size: int = 6,
     regular_quadrature: int = 4,
     singular_quadrature: int = 4,
+    tetraleaf_tolerance: float | None = None,
+    tetraleaf_laplace_degree: int | None = None,
+    tetraleaf_leaf_size: int = 0,
+    tetraleaf_threads: int | None = None,
 ) -> BemppClDiscreteOperator:
     """Build the DP0 Laplace single-layer operator used by rsrs-exps."""
 
@@ -297,7 +337,13 @@ def bempp_cl_laplace_single_layer(
         fmm_batch_size=fmm_batch_size,
         regular_quadrature=regular_quadrature,
         singular_quadrature=singular_quadrature,
+        tetraleaf_tolerance=tetraleaf_tolerance,
+        tetraleaf_laplace_degree=tetraleaf_laplace_degree,
+        tetraleaf_leaf_size=tetraleaf_leaf_size,
+        tetraleaf_threads=tetraleaf_threads,
     )
+    if assembler in {'fmm', 'exafmm', 'kifmm', 'tetraleaf'} and fmm_backend != 'auto':
+        assembler = fmm_backend
     grid = _load_grid(api, grid)
     space = api.function_space(grid, "DP", 0)
     operator = api.operators.boundary.laplace.single_layer(
@@ -331,6 +377,10 @@ def bempp_cl_helmholtz_combined(
     fmm_batch_size: int = 6,
     regular_quadrature: int = 4,
     singular_quadrature: int = 4,
+    tetraleaf_tolerance: float | None = None,
+    tetraleaf_laplace_degree: int | None = None,
+    tetraleaf_leaf_size: int = 0,
+    tetraleaf_threads: int | None = None,
 ) -> BemppClDiscreteOperator:
     """Build ``0.5 I + D' - i k S`` and its algebraic transpose.
 
@@ -351,7 +401,13 @@ def bempp_cl_helmholtz_combined(
         fmm_batch_size=fmm_batch_size,
         regular_quadrature=regular_quadrature,
         singular_quadrature=singular_quadrature,
+        tetraleaf_tolerance=tetraleaf_tolerance,
+        tetraleaf_laplace_degree=tetraleaf_laplace_degree,
+        tetraleaf_leaf_size=tetraleaf_leaf_size,
+        tetraleaf_threads=tetraleaf_threads,
     )
+    if assembler in {'fmm', 'exafmm', 'kifmm', 'tetraleaf'} and fmm_backend != 'auto':
+        assembler = fmm_backend
     grid = _load_grid(api, grid)
     space = api.function_space(grid, "DP", 0)
     identity = api.operators.boundary.sparse.identity(space, space, space).weak_form()
@@ -397,18 +453,24 @@ def bempp_cl_helmholtz_combined_optimized(
     fmm_batch_size: int = 6,
     regular_quadrature: int = 2,
     singular_quadrature: int = 4,
+    tetraleaf_tolerance: float | None = None,
+    tetraleaf_laplace_degree: int | None = None,
+    tetraleaf_leaf_size: int = 0,
+    tetraleaf_threads: int | None = None,
 ) -> BemppClDiscreteOperator:
     """Build the fused DP0 combined Helmholtz action used by the F-16 RSRS case.
 
     The generic Bempp weak form creates separate single and double layer FMM
     evaluations. This path combines their smooth action and assembles their
-    touching-panel correction once. It is limited to double precision KiFMM.
+    touching-panel correction once. It supports double precision KiFMM and Tetraleaf.
     """
 
     if assembler != "fmm" or precision != "double" or native_precision != "double":
         raise ValueError("the optimized combined operator requires double-precision FMM")
-    if fmm_backend != "kifmm":
-        raise ValueError("the optimized combined operator requires the KiFMM backend")
+    if fmm_backend not in {"kifmm", "tetraleaf"}:
+        raise ValueError("the optimized combined operator requires KiFMM or Tetraleaf")
+    if near_field_representation == "cached":
+        raise ValueError("the fused DP0 combined operator uses its own near-field correction; cached applies to generic Bempp operators")
     api = _configure_bempp(
         precision=precision,
         expansion_order=expansion_order,
@@ -419,12 +481,15 @@ def bempp_cl_helmholtz_combined_optimized(
         fmm_debug=fmm_debug,
         fmm_dense_evaluation=fmm_dense_evaluation,
         native_precision=native_precision,
-        # This evaluator currently performs the combined kernel action one
-        # vector at a time. Do not reserve six native batch workspaces here;
-        # RSRS still groups six sample rows for persistent caching.
-        fmm_batch_size=1,
+        # KiFMM's fused action is scalar; Tetraleaf can batch the transpose
+        # potential contribution while its gradient/dipole actions stay scalar.
+        fmm_batch_size=fmm_batch_size if fmm_backend == "tetraleaf" else 1,
         regular_quadrature=regular_quadrature,
         singular_quadrature=singular_quadrature,
+        tetraleaf_tolerance=tetraleaf_tolerance,
+        tetraleaf_laplace_degree=tetraleaf_laplace_degree,
+        tetraleaf_leaf_size=tetraleaf_leaf_size,
+        tetraleaf_threads=tetraleaf_threads,
     )
     from .optimized_dirichlet import CombinedDirichlet
     from .optimized_dp0_near import combined_near
@@ -432,6 +497,8 @@ def bempp_cl_helmholtz_combined_optimized(
     # The tuned F-16 tree is sparse. Leaving empty octants allocated makes
     # this custom evaluator's workspace much larger without affecting results.
     api.GLOBAL_PARAMETERS.fmm.kifmm_prune_empty = True
+    if assembler in {'fmm', 'exafmm', 'kifmm', 'tetraleaf'} and fmm_backend != 'auto':
+        assembler = fmm_backend
     grid = _load_grid(api, grid)
     space = api.function_space(grid, "DP", 0, scatter=False)
     near = combined_near(grid, float(kappa), singular_quadrature)

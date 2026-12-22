@@ -134,3 +134,7 @@ z_sketch[i, :] = A.T @ eta_i
 `A.T` is the non-conjugating transpose. For complex nonsymmetric operators the
 transpose operator must therefore be supplied explicitly; this package never
 silently substitutes the Hermitian adjoint.
+
+## Experimental Tetraleaf backend
+
+See [native backend selection and isolated installation](docs/TETRALEAF.md) for the published Bempp-cl bridge, regularised point and CFIE operators, explicit precision/accuracy/thread settings, and transpose/adjoint conventions. KiFMM remains the default.

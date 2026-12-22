@@ -46,7 +46,19 @@ def _particle_fmm(operator_type: Callable[..., Any]) -> Callable[..., Any]:
     def construct(**parameters: Any) -> Any:
         values = dict(parameters)
         points_path = values.pop("points_path", None)
-        if points_path is not None:
+        sphere_points = values.pop('sphere_points', None)
+        if sphere_points is not None:
+            if points_path is not None or 'sources' in values or 'targets' in values:
+                raise ValueError('sphere_points cannot accompany explicit point clouds')
+            count = int(sphere_points)
+            if count != sphere_points or count < 4:
+                raise ValueError('sphere_points must be an integer of at least four')
+            index = np.arange(count)+.5
+            z = 1-2*index/count
+            phi = index*np.pi*(3-np.sqrt(5))
+            radius = np.sqrt(1-z*z)
+            sources = targets = np.column_stack((radius*np.cos(phi), radius*np.sin(phi), z))
+        elif points_path is not None:
             points = np.load(points_path, mmap_mode="r")
             sources = values.pop("sources", points)
             targets = values.pop("targets", points)
@@ -76,6 +88,8 @@ _OPERATORS: dict[str, Callable[..., Any]] = {
     "helmholtz_particle_fmm": _particle_fmm(HelmholtzParticleFmm),
     "regularized_laplace_kifmm": _particle_fmm(LaplaceParticleFmm),
     "regularized_helmholtz_kifmm": _particle_fmm(HelmholtzParticleFmm),
+    "regularized_laplace_fmm": _particle_fmm(LaplaceParticleFmm),
+    "regularized_helmholtz_fmm": _particle_fmm(HelmholtzParticleFmm),
 }
 
 

@@ -1,4 +1,4 @@
-"""Regularized Helmholtz particle operator using Bempp-cl's optimized KiFMM."""
+"""Regularized Helmholtz particles with explicit KiFMM/Tetraleaf selection."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from .backends import load_optimized_kifmm
 from .laplace import _points
+from .point_backend import PointTransposeActions, backend_options, interface_class
 
 
 @dataclass(frozen=True)
@@ -25,8 +25,8 @@ class _Config:
     prune_empty: bool
 
 
-class HelmholtzParticleFmm:
-    """Apply ``exp(i*k*r)/r`` on a reusable KiFMM tree.
+class HelmholtzParticleFmm(PointTransposeActions):
+    """Apply ``exp(i*k*r)/(4*pi*r)`` on a reusable native FMM tree.
 
     A complex diagonal shift can regularize the collocated particle matrix.
     The kernel itself and the off-diagonal entries are unmodified.
@@ -47,7 +47,15 @@ class HelmholtzParticleFmm:
         diagonal_shift: complex = 0.0,
         prune_empty: bool = True,
         dtype: Any = np.complex128,
+        fmm_backend: str = "kifmm",
+        tetraleaf_tolerance: float | None = None,
+        tetraleaf_laplace_degree: int | None = None,
+        tetraleaf_leaf_size: int = 0,
+        tetraleaf_threads: int | None = None,
     ) -> None:
+        self.fmm_backend = fmm_backend
+        self._tetraleaf_options = backend_options(fmm_backend, tetraleaf_tolerance,
+            tetraleaf_laplace_degree, tetraleaf_leaf_size, tetraleaf_threads)
         self._dtype = np.dtype(dtype)
         if self.dtype not in (np.dtype(np.complex64), np.dtype(np.complex128)):
             raise TypeError("HelmholtzParticleFmm supports complex64 and complex128")
@@ -68,6 +76,7 @@ class HelmholtzParticleFmm:
         same_points = self._sources.shape == self._targets.shape and np.array_equal(
             self._sources, self._targets
         )
+        self.symmetric = bool(same_points)
         if same_points:
             self.points = self._targets.reshape(3, -1).T.copy()
             self.symmetric = True
@@ -87,7 +96,6 @@ class HelmholtzParticleFmm:
         return self._dtype
 
     def _construct(self, charges: NDArray) -> None:
-        backend = load_optimized_kifmm()
         source_points = self._sources.reshape(3, -1).T.copy()
         same_points = self._sources.shape == self._targets.shape and np.array_equal(
             self._sources, self._targets
@@ -95,7 +103,8 @@ class HelmholtzParticleFmm:
         target_points = (
             source_points if same_points else self._targets.reshape(3, -1).T.copy()
         )
-        self._fmm = backend.KifmmInterface(
+        Interface = interface_class(self.fmm_backend)
+        self._fmm = Interface(
             source_points,
             target_points,
             mode="helmholtz",
@@ -107,6 +116,8 @@ class HelmholtzParticleFmm:
             singular_correction=None,
             prune_empty=self._config.prune_empty,
             native_precision=self._config.native_precision,
+            **(dict(self._tetraleaf_options, batch_size=self._config.batch_size)
+               if self.fmm_backend == 'tetraleaf' else {}),
         )
         self._fmm.batch_size = self._config.batch_size
 
@@ -170,7 +181,8 @@ class HelmholtzParticleFmm:
         from scipy.sparse.linalg import LinearOperator
 
         return LinearOperator(
-            self.shape, matvec=self.matvec, matmat=self.matmat, dtype=self.dtype
+            self.shape, matvec=self.matvec, matmat=self.matmat,
+            rmatvec=self.adjoint_matvec, rmatmat=self.adjoint_matmat, dtype=self.dtype
         )
 
 
@@ -181,5 +193,5 @@ def helmholtz_particle_fmm(
 
 
 # The diagonal shift regularizes the collocated complex Helmholtz system;
-# the Helmholtz kernel remains exp(i*k*r)/r away from the diagonal.
+# the Helmholtz kernel remains exp(i*k*r)/(4*pi*r) away from the diagonal.
 RegularizedHelmholtzParticleFmm = HelmholtzParticleFmm

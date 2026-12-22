@@ -112,19 +112,22 @@ class CombinedDirichlet(LinearOperator):
         if p.fmm.backend == "kifmm":
             from bempp_cl.api.fmm.kifmm import KifmmInterface as Interface
             options["prune_empty"] = p.fmm.kifmm_prune_empty
+        elif p.fmm.backend == "tetraleaf":
+            from bempp_cl.api.fmm.tetraleaf import TetraleafInterface as Interface
+            options.update(Interface._backend_options(p))
         elif p.fmm.backend == "exafmm":
             from bempp_cl.api.fmm.exafmm import ExafmmInterface as Interface
         else:
-            raise ValueError("Set backend to kifmm or exafmm")
+            raise ValueError("Set backend to kifmm, tetraleaf or exafmm")
         self.fmm = Interface(self.points, self.points, "helmholtz", **options)
 
+        self.source_normals = np.ascontiguousarray(np.repeat(self.normals, len(self.w), axis=0),
+                                                  dtype=np.float64)
         self.combined = getattr(getattr(self.fmm, "_lib", None), "kifmm_helmholtz_combined_into", None)
         if self.combined is not None:
             self.combined.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_size_t, ct.c_void_p,
                                       ct.c_size_t, ct.c_void_p, ct.c_size_t]
             self.combined.restype = ct.c_bool
-            self.source_normals = np.ascontiguousarray(np.repeat(self.normals, len(self.w), axis=0),
-                                                       dtype=np.float64)
 
     def _charges(self, x):
         return ((x*self.jac)[:, None]*self.w).ravel()
@@ -164,6 +167,9 @@ class CombinedDirichlet(LinearOperator):
     def _separate_transpose(self, x):
         x = np.asarray(x, dtype=np.complex128).reshape(-1)
         y = -1j*self.k*self._potential(self._charges(x))
+        if hasattr(self.fmm, 'evaluate_dipoles'):
+            y += self.fmm.evaluate_dipoles(self._charges(x), self.source_normals, False)
+            return self.local.T @ x + self._project(y)
         for axis in range(3):
             charges = self._charges(x*self.normals[:, axis])
             y -= self.fmm.evaluate(charges)[:, axis+1]
@@ -171,6 +177,22 @@ class CombinedDirichlet(LinearOperator):
 
     def _rmatvec(self, x):
         return self.transpose_action(x.conj()).conj()
+
+    def _matmat(self, x):
+        return np.column_stack([self.forward(x[:, j]) for j in range(x.shape[1])])
+
+    def _rmatmat(self, x):
+        if not hasattr(self.fmm, 'evaluate_dipoles'):
+            return np.column_stack([self._rmatvec(x[:, j]) for j in range(x.shape[1])])
+        values = np.asarray(x, dtype=np.complex128).conj()
+        charges = np.ascontiguousarray(np.stack([self._charges(values[:, j])
+                                                 for j in range(values.shape[1])]))
+        potential = self.fmm.evaluate_batch(charges, False)
+        result = np.empty_like(values)
+        for j in range(values.shape[1]):
+            smooth = -1j*self.k*potential[j] + self.fmm.evaluate_dipoles(charges[j], self.source_normals, False)
+            result[:, j] = self.local.T @ values[:, j] + self._project(smooth)
+        return result.conj()
 
     def as_rsrs(self, p0):
         """Adapt to so-kernels including its physical RHS and centroid ordering."""

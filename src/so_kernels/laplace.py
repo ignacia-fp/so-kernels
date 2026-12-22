@@ -1,4 +1,4 @@
-"""Regularized Laplace particle operator using Bempp-cl's optimized KiFMM."""
+"""Regularized Laplace particles with explicit KiFMM/Tetraleaf selection."""
 
 from __future__ import annotations
 
@@ -8,11 +8,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from .backends import load_optimized_kifmm
-
-
-def _backend() -> Any:
-    return load_optimized_kifmm()
+from .point_backend import PointTransposeActions, backend_options, interface_class
 
 
 def _points(value: ArrayLike, name: str, dtype: np.dtype) -> NDArray:
@@ -34,7 +30,7 @@ class _Config:
     prune_empty: bool
 
 
-class LaplaceParticleFmm:
+class LaplaceParticleFmm(PointTransposeActions):
     """Reusable single-node Laplace particle FMM.
 
     Each process must construct its own instance. The underlying native tree is
@@ -55,7 +51,15 @@ class LaplaceParticleFmm:
         diagonal_shift: float = 0.0,
         prune_empty: bool = True,
         dtype: Any = np.float64,
+        fmm_backend: str = "kifmm",
+        tetraleaf_tolerance: float | None = None,
+        tetraleaf_laplace_degree: int | None = None,
+        tetraleaf_leaf_size: int = 0,
+        tetraleaf_threads: int | None = None,
     ) -> None:
+        self.fmm_backend = fmm_backend
+        self._tetraleaf_options = backend_options(fmm_backend, tetraleaf_tolerance,
+            tetraleaf_laplace_degree, tetraleaf_leaf_size, tetraleaf_threads)
         self.dtype = np.dtype(dtype)
         if self.dtype not in (np.dtype(np.float32), np.dtype(np.float64)):
             raise TypeError("LaplaceParticleFmm supports float32 and float64")
@@ -95,7 +99,6 @@ class LaplaceParticleFmm:
         return self._shape
 
     def _construct(self, charges: NDArray) -> None:
-        backend = _backend()
         source_points = self._sources.reshape(3, -1).T.copy()
         same_points = self._sources.shape == self._targets.shape and np.array_equal(
             self._sources, self._targets
@@ -103,7 +106,8 @@ class LaplaceParticleFmm:
         target_points = (
             source_points if same_points else self._targets.reshape(3, -1).T.copy()
         )
-        self._fmm = backend.KifmmInterface(
+        Interface = interface_class(self.fmm_backend)
+        self._fmm = Interface(
             source_points,
             target_points,
             mode="laplace",
@@ -114,12 +118,16 @@ class LaplaceParticleFmm:
             singular_correction=None,
             prune_empty=self._config.prune_empty,
             native_precision=self._config.native_precision,
+            **(dict(self._tetraleaf_options, batch_size=self._config.batch_size)
+               if self.fmm_backend == 'tetraleaf' else {}),
         )
         # The optimized C API has a six-vector batched entry point.  Keep the
         # public batch width explicit for reproducible RSRS sampling.
         self._fmm.batch_size = self._config.batch_size
 
     def _apply_one(self, vector: NDArray) -> NDArray:
+        if np.iscomplexobj(vector):
+            return self._apply_one(vector.real) + 1j*self._apply_one(vector.imag)
         charges = np.ascontiguousarray(vector, dtype=self.dtype)
         if self._fmm is None:
             self._construct(charges)
@@ -139,17 +147,21 @@ class LaplaceParticleFmm:
         return result
 
     def matvec(self, vector: ArrayLike) -> NDArray:
-        values = np.asarray(vector, dtype=self.dtype)
+        values = np.asarray(vector)
         if values.shape != (self.shape[1],):
             raise ValueError(f"vector must have shape ({self.shape[1]},), got {values.shape}")
         return self._apply_one(values)
 
     def matmat(self, vectors: ArrayLike) -> NDArray:
-        values = np.asarray(vectors, dtype=self.dtype)
+        values = np.asarray(vectors)
         if values.ndim != 2 or values.shape[0] != self.shape[1]:
             raise ValueError(
                 f"vectors must have shape ({self.shape[1]}, n_vectors), got {values.shape}"
             )
+        if np.iscomplexobj(values):
+            return self.matmat(values.real) + 1j*self.matmat(values.imag)
+        if values.shape[1] == 0:
+            return np.empty((self.shape[0], 0), dtype=self.dtype)
         if self._fmm is None:
             self._construct(values[:, 0])
         charges = np.ascontiguousarray(values.T, dtype=self.dtype)
@@ -180,6 +192,8 @@ class LaplaceParticleFmm:
             self.shape,
             matvec=self.matvec,
             matmat=self.matmat,
+            rmatvec=self.adjoint_matvec,
+            rmatmat=self.adjoint_matmat,
             dtype=self.dtype,
         )
 
